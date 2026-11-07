@@ -120,8 +120,19 @@ class VAEAttentionResidualBlock(nn.Module):
                               out_channels=in_channels,
                               num_group_groupnorm=num_group_groupnorm,
                               dropout_p=dropout_p,
+                              time_embed_dim=time_embed_dim,
                               )
             )
+        
+    def forward(self, x: torch.Tensor, time_emb=None):
+        x = self.resnetblocks[0](x)
+        
+        for i in zip(self.resnetblocks[1:], self.attnblocks):
+            x = self.resnetblocks(x, time_emb)
+            x = self.attnblocks(x)
+        
+        return x
+        
         
         
     
