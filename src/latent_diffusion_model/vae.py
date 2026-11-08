@@ -83,35 +83,35 @@ class VAEAttentionResidualBlock(nn.Module):
     def __init__(self, 
                  in_channels,
                  dropout_p,
-                 num_group_groupnorm,
-                 time_embed_dim=None,
+                 num_group_groupnorm=4,
                  num_blocks=2,
-                 num_head=4,
-                 num_groups_groupnorm=32
+                 num_heads=4,
+                 attention_residual_connection=True
                  ) -> None:
         super().__init__()
         self.resnetblocks = nn.ModuleList()
         self.attnblocks = nn.ModuleList()
         
-        # there always on resnet at front
+        # Always one ResNet block at the front
         self.resnetblocks.append(
             ResidualLayer(
                 in_channels=in_channels,
                 out_channels=in_channels,
                 num_group_groupnorm=num_group_groupnorm,
                 dropout_p=dropout_p,
-                time_embed_dim=time_embed_dim
+                time_embed_dim=None,
+                class_embed_dim=None
             )
         )
         
-        for i in range(num_blocks):
+        for _ in range(num_blocks):
             self.attnblocks.append(
                 AttentionLayer(embedding_dim=in_channels, 
-                               num_heads=4,
+                               num_heads=num_heads,
                                num_groups_groupnorm=num_group_groupnorm,
-                               residual_connection=True,
+                               residual_connection=attention_residual_connection,
                                dropout=dropout_p,
-                               return_dim='2D'
+                               return_dim='2D',
                                )
             )
             
@@ -120,16 +120,17 @@ class VAEAttentionResidualBlock(nn.Module):
                               out_channels=in_channels,
                               num_group_groupnorm=num_group_groupnorm,
                               dropout_p=dropout_p,
-                              time_embed_dim=time_embed_dim,
+                              time_embed_dim=None,
+                              class_embed_dim=None
                               )
             )
         
-    def forward(self, x: torch.Tensor, time_emb=None):
+    def forward(self, x: torch.Tensor):
         x = self.resnetblocks[0](x)
         
-        for i in zip(self.resnetblocks[1:], self.attnblocks):
-            x = self.resnetblocks(x, time_emb)
-            x = self.attnblocks(x)
+        for  resnetblock, attnblock in zip(self.resnetblocks[1:], self.attnblocks):
+            x = attnblock(x)
+            x = resnetblock(x)
         
         return x
         
@@ -142,7 +143,11 @@ class VAEEncoder(nn.Module):
                  dropout_p,
                  num_resblocks=2, 
                  factors=[64, 128, 256, 256, 512], 
-                 latent_channels=4):
+                 latent_channels=4,
+                 attn_num_blocks=2,
+                 attn_num_heads=4,
+                 attn_residual_connection=True
+                 ):
         super().__init__()
         
         # Encoder Blocks
@@ -164,8 +169,17 @@ class VAEEncoder(nn.Module):
             )
             in_channels = out_channels
         
+        # self.encoder = nn.Sequential(
+        #     *encoder_blocks
+        # )
+        
         # Attention Block
-        self.attnblock = VAEAttentionBlock()
+        self.attnlayer = VAEAttentionResidualBlock(in_channels=in_channels, 
+                                                   dropout_p=dropout_p,
+                                                   num_group_groupnorm=groupnorm_groups,
+                                                   num_blocks=attn_num_blocks,
+                                                   num_heads=attn_num_heads,
+                                                   attention_residual_connection=attn_residual_connection)
         
         
         # Final Block
@@ -176,7 +190,12 @@ class VAEEncoder(nn.Module):
                                  padding='same')
         
     def forward(self, x):
-        pass
+        for encoderblock in self.encoder_blocks:
+            x = encoderblock(x)
+            
+        # x = self.encoder(x)
+        x = self.attnlayer(x)
+        return self.final_layer(x)
 
 class VAEDecoder(nn.Module):
     def __init__(self, factor):
@@ -189,48 +208,6 @@ class VAEDecoder(nn.Module):
 class DiagonalGuassianDistribution(nn.Module):
     pass
 
-
-class ResidualAttentionLayer(nn.Module):
-    def __init__(self, 
-                 in_channels, 
-                 num_layers, 
-                 attention_num_heads=None,
-                 attention_residual_connection: bool=True,
-                 groupnorm_groups=32,
-                 time_emb_dim=None, 
-                 class_emb_dim=None,
-                 ) -> None:
-        super().__init__()
-        self.resnet_blocks = nn.ModuleList()
-        self.attn_blocks = nn.ModuleList()
-        self.resnet_blocks.append(ResidualLayer(in_channels, in_channels, num_group_groupnorm=groupnorm_groups, time_embed_dim=time_emb_dim, class_embed_dim=class_emb_dim))
-        
-        for _ in range(num_layers):
-            self.attn_blocks.append(
-                AttentionLayer(embedding_dim=in_channels, 
-                               num_heads=attention_num_heads, 
-                               num_groups_groupnorm=groupnorm_groups,
-                               residual_connection=attention_residual_connection,
-                               return_dim='2D')
-                )
-            
-            self.resnet_blocks.append(
-                ResidualLayer(in_channels, 
-                              in_channels, 
-                              num_group_groupnorm=groupnorm_groups, 
-                              time_embed_dim=time_emb_dim, 
-                              class_embed_dim=class_emb_dim
-                              )
-            )
-        
-    def forward(self, x, time_embed=None, class_embed=None):
-        x = self.resnet_blocks[0](x, time_embed, class_embed)
-        
-        for attn, resnet in zip(self.attn_blocks, self.resnet_blocks[1:]):
-            x = attn(x)
-            x = resnet(x, time_embed, class_embed)
-        
-        return x
 
 class AutoencoderKL(nn.Module):
     def __init__(self, config: AutoencoderKLConfig):
@@ -279,38 +256,35 @@ class AutoencoderKL(nn.Module):
 
 if __name__ == "__main__":
     x = torch.randn(1, 32, 32, 32)
-    model = ResidualAttentionLayer(
-        in_channels=32,
-        num_layers=2,
-        attention_num_heads=4,
-        attention_residual_connection=True,
-        time_emb_dim=None,
-        class_emb_dim=None,
-        groupnorm_groups=4
-    )
     print('='*50)
     print("ResidualAttentionLayer")
     print('='*50)
+    time_embedding = torch.randn(1, 100)
+    model = VAEAttentionResidualBlock(
+        in_channels=32,
+        num_blocks=2,
+        num_heads=4,
+        attention_residual_connection=True,
+        num_group_groupnorm=4,
+        dropout_p=0.0
+    )
     print(model(x).shape)
     
     print('='*50)
-    print("ResidualAttentionLayer with time_embedding")
-    print('='*50)
-    time_embedding = torch.randn(1, 100)
-    model = ResidualAttentionLayer(
-        in_channels=32,
-        num_layers=2,
-        attention_num_heads=4,
-        attention_residual_connection=True,
-        time_emb_dim=100,
-        class_emb_dim=None,
-        groupnorm_groups=4,
-    )
-    print(model(x, time_embedding).shape)
+    print("Encoder Block")
+    model = VAEEncoderBlock(in_channels=32, 
+                            out_channels=32, 
+                            num_res_blocks=2, 
+                            groupnorm_groups=4, 
+                            dropout_p=0.0, 
+                            add_downsample=True)
+    print(model(x).shape)
+    print('='*50) 
     
     print('='*50)
-    print("Encoder Block")
-    model = VAEEncoderBlock(in_channels=32, out_channels=32, num_res_blocks=2, groupnorm_groups=4, dropout_p=0.0, add_downsample=True)
+    print("Encoder")
+    x = torch.randn(1, 64, 512, 512)
+    model = VAEEncoder(groupnorm_groups=32, dropout_p=0.0)
     print(model(x).shape)
     print('='*50) 
     
