@@ -238,7 +238,7 @@ class VAEDecoder(nn.Module):
                 )
         
         last_channels = factors[-1]
-        self.attn = VAEAttentionResidualBlock(in_channels=last_channels, 
+        self.attn = VAEAttentionResidualBlock(in_channels=factors[0], 
                                               dropout_p=dropout_p, 
                                               num_blocks=attn_num_blocks, 
                                               num_heads=attn_num_heads, 
@@ -247,17 +247,18 @@ class VAEDecoder(nn.Module):
         
         # Final Block
         self.final_layer = nn.Conv2d(in_channels=last_channels, 
-                                 out_channels=2, 
+                                 out_channels=out_channels, 
                                  kernel_size=3, 
                                  stride=1,
                                  padding='same')
     
     def forward(self, x):
         x = self.conv_in(x)
+        x = self.attn(x)
+        
         for block in self.decoder_blocks:
             x = block(x)
-        
-        x = self.attn(x)
+            
         return self.final_layer(x)
             
 
@@ -335,9 +336,9 @@ if __name__ == "__main__":
     print(encoder(x).shape)
     print('='*50) 
     
-    x = torch.randn(1, 3, 8, 8)
+    x = torch.randn(1, 3, 32, 32)
     decoder = VAEDecoder(in_channels=3,
-                         out_channels=4,
+                         out_channels=3,
                          groupnorm_num_groups=4, 
                          dropout_p=0.1, 
                          num_resblocks=2, 
