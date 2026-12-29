@@ -48,21 +48,22 @@ class VAEEncoderBlock(nn.Module):
 
 class VAEDecoderBlock(nn.Module):
     def __init__(self, 
-                 in_channel, 
+                 in_channels, 
                  out_channels,
                  num_groupnorm_groups,
                  dropout_p,
                  num_resblocks=1,
                  add_upsample=True):
         super().__init__()
-        self.upsampler = UpsampleLayer(in_channel=in_channel, with_conv=False) if add_upsample else nn.Identity()
+        self.upsampler = UpsampleLayer(in_channel=in_channels, with_conv=False) if add_upsample else nn.Identity()
         
         # resenet
         self.resblocks = nn.ModuleList()
-        for _ in range(num_resblocks):
+        for i in range(num_resblocks):
+            conv_in_channels = in_channels if i == 0 else out_channels # input -> ouput, output -> output
             self.resblocks.append(
                 ResidualLayer(
-                    in_channels=in_channel, 
+                    in_channels=conv_in_channels, 
                     out_channels=out_channels,
                     num_group_groupnorm=num_groupnorm_groups,
                     dropout_p=dropout_p,
@@ -139,11 +140,12 @@ class VAEAttentionResidualBlock(nn.Module):
     
 class VAEEncoder(nn.Module):
     def __init__(self,
+                 in_channels,
+                 out_channels,
                  groupnorm_groups,
                  dropout_p,
                  num_resblocks=2, 
-                 factors=[64, 128, 256, 256, 512], 
-                 latent_channels=4,
+                 factors=(128, 256, 512, 512), 
                  attn_num_blocks=2,
                  attn_num_heads=4,
                  attn_residual_connection=True
@@ -152,29 +154,31 @@ class VAEEncoder(nn.Module):
         
         # Encoder Blocks
         self.encoder_blocks = nn.ModuleList()
-        in_channels = factors[0]
+        latent_channels = out_channels
+        
+        self.conv_in = nn.Conv2d(
+            in_channels=in_channels, 
+            out_channels=factors[0], 
+            kernel_size=3, 
+            padding=1,
+            stride=1
+        )
+        
         
         for i in range(len(factors) - 1):
-            out_channels = factors[i+1]
             
             self.encoder_blocks.append(
                 VAEEncoderBlock(
-                    in_channels=in_channels, 
-                    out_channels=out_channels, 
+                    in_channels=factors[i], 
+                    out_channels=factors[i+1], 
                     num_res_blocks=num_resblocks,
                     groupnorm_groups=groupnorm_groups,
                     dropout_p=dropout_p,
                     add_downsample=True
                 )
             )
-            in_channels = out_channels
-        
-        # self.encoder = nn.Sequential(
-        #     *encoder_blocks
-        # )
-        
         # Attention Block
-        self.attnlayer = VAEAttentionResidualBlock(in_channels=in_channels, 
+        self.attnlayer = VAEAttentionResidualBlock(in_channels=factors[-1], 
                                                    dropout_p=dropout_p,
                                                    num_group_groupnorm=groupnorm_groups,
                                                    num_blocks=attn_num_blocks,
@@ -183,13 +187,15 @@ class VAEEncoder(nn.Module):
         
         
         # Final Block
-        self.final_layer = nn.Conv2d(in_channels=in_channels, 
+        self.final_layer = nn.Conv2d(in_channels=factors[-1], 
                                  out_channels=2*latent_channels, 
                                  kernel_size=3, 
                                  stride=1,
                                  padding='same')
         
     def forward(self, x):
+        
+        x = self.conv_in(x)
         for encoderblock in self.encoder_blocks:
             x = encoderblock(x)
             
@@ -198,12 +204,62 @@ class VAEEncoder(nn.Module):
         return self.final_layer(x)
 
 class VAEDecoder(nn.Module):
-    def __init__(self, factor):
+    def __init__(self,
+                 in_channels,
+                 out_channels,
+                 groupnorm_num_groups,
+                 dropout_p,
+                 num_resblocks,
+                 factors=(128, 256, 512, 512),
+                 attn_num_blocks=2,
+                 attn_num_heads=4,
+                 attn_residual_connection=True
+                 ):
         super().__init__()
-        pass
+        
+        self.conv_in = nn.Conv2d(
+            in_channels=in_channels, 
+            out_channels=factors[0], 
+            kernel_size=3, 
+            stride=1, 
+            padding=1
+        )
+        
+        self.decoder_blocks = nn.ModuleList()
+        
+        for i in range(len(factors) - 1):
+            self.decoder_blocks.append(
+                VAEDecoderBlock(in_channels=factors[i], 
+                                out_channels=factors[i+1], 
+                                num_groupnorm_groups=groupnorm_num_groups, 
+                                dropout_p=dropout_p, 
+                                num_resblocks=num_resblocks, 
+                                add_upsample=True)
+                )
+        
+        last_channels = factors[-1]
+        self.attn = VAEAttentionResidualBlock(in_channels=last_channels, 
+                                              dropout_p=dropout_p, 
+                                              num_blocks=attn_num_blocks, 
+                                              num_heads=attn_num_heads, 
+                                              attention_residual_connection=attn_residual_connection,
+                                              num_group_groupnorm=groupnorm_num_groups)
+        
+        # Final Block
+        self.final_layer = nn.Conv2d(in_channels=last_channels, 
+                                 out_channels=2, 
+                                 kernel_size=3, 
+                                 stride=1,
+                                 padding='same')
     
     def forward(self, x):
-        pass
+        x = self.conv_in(x)
+        for block in self.decoder_blocks:
+            x = block(x)
+        
+        x = self.attn(x)
+        return self.final_layer(x)
+            
 
 class DiagonalGuassianDistribution(nn.Module):
     pass
@@ -257,8 +313,7 @@ class AutoencoderKL(nn.Module):
 if __name__ == "__main__":
     x = torch.randn(1, 32, 32, 32)
     print('='*50)
-    print("ResidualAttentionLayer")
-    print('='*50)
+    print("ResidualAttentionLayer: ", end="")
     time_embedding = torch.randn(1, 100)
     model = VAEAttentionResidualBlock(
         in_channels=32,
@@ -271,21 +326,24 @@ if __name__ == "__main__":
     print(model(x).shape)
     
     print('='*50)
-    print("Encoder Block")
-    model = VAEEncoderBlock(in_channels=32, 
-                            out_channels=32, 
-                            num_res_blocks=2, 
-                            groupnorm_groups=4, 
-                            dropout_p=0.0, 
-                            add_downsample=True)
-    print(model(x).shape)
+    print("Encoder: ", end='')
+    x = torch.randn(1, 3, 512, 512)
+    encoder = VAEEncoder(in_channels=3, 
+                         out_channels=4, 
+                         groupnorm_groups=32, 
+                         dropout_p=0.0)
+    print(encoder(x).shape)
     print('='*50) 
     
-    print('='*50)
-    print("Encoder")
-    x = torch.randn(1, 64, 512, 512)
-    model = VAEEncoder(groupnorm_groups=32, dropout_p=0.0)
-    print(model(x).shape)
-    print('='*50) 
+    x = torch.randn(1, 3, 8, 8)
+    decoder = VAEDecoder(in_channels=3,
+                         out_channels=4,
+                         groupnorm_num_groups=4, 
+                         dropout_p=0.1, 
+                         num_resblocks=2, 
+                         attn_num_blocks=2, 
+                         attn_num_heads=4)
+    
+    print(decoder(x).shape, "Decoder shape final")
     
     
