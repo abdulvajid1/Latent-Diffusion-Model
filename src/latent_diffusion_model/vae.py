@@ -55,8 +55,6 @@ class VAEDecoderBlock(nn.Module):
                  num_resblocks=1,
                  add_upsample=True):
         super().__init__()
-        self.upsampler = UpsampleLayer(in_channel=in_channels, with_conv=False) if add_upsample else nn.Identity()
-        
         # resenet
         self.resblocks = nn.ModuleList()
         for i in range(num_resblocks):
@@ -72,13 +70,13 @@ class VAEDecoderBlock(nn.Module):
                 )
             )
         
-    def forward(self, x: torch.Tensor):
-        x = self.upsampler(x)
+        self.upsampler = UpsampleLayer(in_channel=out_channels, with_conv=False) if add_upsample else nn.Identity()
         
+    def forward(self, x: torch.Tensor):
         for block in self.resblocks:
             x = block(x)
         
-        return x
+        return self.upsampler(x)
             
 class VAEAttentionResidualBlock(nn.Module):
     def __init__(self, 
@@ -137,7 +135,7 @@ class VAEAttentionResidualBlock(nn.Module):
         
         
         
-    
+        
 class VAEEncoder(nn.Module):
     def __init__(self,
                  in_channels,
@@ -187,6 +185,7 @@ class VAEEncoder(nn.Module):
         
         
         # Final Block
+        self.norm_out = nn.GroupNorm(num_groups=groupnorm_groups, num_channels=factors[-1], eps=1e-6)
         self.final_layer = nn.Conv2d(in_channels=factors[-1], 
                                  out_channels=2*latent_channels, 
                                  kernel_size=3, 
@@ -201,6 +200,8 @@ class VAEEncoder(nn.Module):
             
         # x = self.encoder(x)
         x = self.attnlayer(x)
+        x = self.norm_out(x)
+        x = F.silu(x)
         return self.final_layer(x)
 
 class VAEDecoder(nn.Module):
@@ -210,7 +211,7 @@ class VAEDecoder(nn.Module):
                  groupnorm_num_groups,
                  dropout_p,
                  num_resblocks,
-                 factors=(128, 256, 512, 512),
+                 factors=(512, 512, 256, 128),
                  attn_num_blocks=2,
                  attn_num_heads=4,
                  attn_residual_connection=True
@@ -246,6 +247,7 @@ class VAEDecoder(nn.Module):
                                               num_group_groupnorm=groupnorm_num_groups)
         
         # Final Block
+        self.norm_out = nn.GroupNorm(num_groups=groupnorm_num_groups, num_channels=last_channels, eps=1e-6)
         self.final_layer = nn.Conv2d(in_channels=last_channels, 
                                  out_channels=out_channels, 
                                  kernel_size=3, 
@@ -259,6 +261,8 @@ class VAEDecoder(nn.Module):
         for block in self.decoder_blocks:
             x = block(x)
             
+        x = self.norm_out(x)
+        x = F.silu(x)
         return self.final_layer(x)
             
 
@@ -336,8 +340,8 @@ if __name__ == "__main__":
     print(encoder(x).shape)
     print('='*50) 
     
-    x = torch.randn(1, 3, 32, 32)
-    decoder = VAEDecoder(in_channels=3,
+    x = torch.randn(1, 4, 64, 64)
+    decoder = VAEDecoder(in_channels=4,
                          out_channels=3,
                          groupnorm_num_groups=4, 
                          dropout_p=0.1, 
